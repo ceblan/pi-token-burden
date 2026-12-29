@@ -1,4 +1,5 @@
 import { DisableMode } from "./enums.js";
+import { inRoam } from "./roam.js";
 import { estimateSkillsPromptSectionTokens } from "./skills.js";
 import type { SkillEntry, SkillInfo } from "./types.js";
 
@@ -6,7 +7,8 @@ function nextVisibilityState(mode: DisableMode): DisableMode {
   if (mode === DisableMode.Enabled) {
     return DisableMode.Hidden;
   }
-  if (mode === DisableMode.Hidden) {
+  // Disabled lives in pi's settings.json, which Roam does not read.
+  if (mode === DisableMode.Hidden && !inRoam()) {
     return DisableMode.Disabled;
   }
   return DisableMode.Enabled;

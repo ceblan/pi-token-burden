@@ -596,6 +596,75 @@ describe("showReport — tools view", () => {
   });
 });
 
+describe("showReport — in Roam", () => {
+  const parsed: ParsedPrompt = {
+    sections: [
+      {
+        label: "Base prompt",
+        chars: 100,
+        tokens: 25,
+        content: "base",
+        children: [
+          { label: "codemode", chars: 60, tokens: 15 },
+          { label: "identity", chars: 40, tokens: 10 },
+        ],
+      },
+    ],
+    totalChars: 100,
+    totalTokens: 25,
+    skills: [],
+  };
+
+  it("drills into the base prompt to show the host's own sections", async () => {
+    vi.stubEnv("PIEXT_AGENT_DIR", "/agent");
+    const overlay = await mountOverlay(parsed);
+    overlay.handleInput("\r");
+
+    const text = overlay.render(120).join("\n");
+
+    expect(text).toContain("codemode");
+    expect(text).toContain("identity");
+  });
+
+  it("leaves out the editor, which would open on the server", async () => {
+    vi.stubEnv("PIEXT_AGENT_DIR", "/agent");
+    const { overlay, tui } = await mountOverlayWithTui(parsed);
+
+    expect(overlay.render(120).join("\n")).not.toContain("view");
+    overlay.handleInput("e");
+    expect(tui.stop).not.toHaveBeenCalled();
+
+    // The same key is still text while searching.
+    overlay.handleInput("/");
+    overlay.handleInput("e");
+    expect(overlay.render(120).join("\n")).toMatch(/◎.*e/);
+  });
+
+  it("does not offer to disable a skill", async () => {
+    vi.stubEnv("PIEXT_AGENT_DIR", "/agent");
+    const overlay = await mountOverlay(
+      { ...parsed, sections: [{ label: "Skills (1)", chars: 1, tokens: 1 }] },
+      [
+        {
+          name: "tdd",
+          description: "Test first",
+          filePath: "/s/tdd/SKILL.md",
+          allPaths: ["/s/tdd/SKILL.md"],
+          mode: DisableMode.Enabled,
+          tokens: 1,
+          hasDuplicates: false,
+        },
+      ]
+    );
+    overlay.handleInput("\r");
+
+    const text = overlay.render(120).join("\n");
+
+    expect(text).toContain("hidden");
+    expect(text).not.toContain("disabled");
+  });
+});
+
 describe("getEditor — editor resolution", () => {
   function withEnv(
     env: { VISUAL?: string; EDITOR?: string },

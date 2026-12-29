@@ -79,6 +79,19 @@ describe("skill management session", () => {
     ]);
   });
 
+  it("skips Disabled in Roam, which does not read pi's settings.json", () => {
+    vi.stubEnv("PIEXT_AGENT_DIR", "/agent");
+    const session = new SkillManagementSession([
+      skill({ name: "tdd", mode: DisableMode.Enabled, tokens: 25 }),
+    ]);
+
+    session.cycle("tdd");
+    expect(session.effectiveMode("tdd")).toBe(DisableMode.Hidden);
+
+    session.cycle("tdd");
+    expect(session.effectiveMode("tdd")).toBe(DisableMode.Enabled);
+  });
+
   it("can discard pending edits or rebase them after save", () => {
     const browserSkill = skill({
       name: "browser-use",

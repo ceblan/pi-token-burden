@@ -403,6 +403,34 @@ describe("loadAllSkills()", () => {
     }
   });
 
+  it("should read Roam's home skills instead of pi's when running in Roam", () => {
+    const { tmpDir } = makeTmpDir();
+    try {
+      for (const [home, name] of [
+        [".pi/agent", "pi-skill"],
+        [".config/pi", "roam-skill"],
+      ]) {
+        const dir = path.join(tmpDir, home, "skills", name);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, "SKILL.md"),
+          `---\nname: ${name}\ndescription: A home skill\n---\n`
+        );
+      }
+      const found = () =>
+        withTemporaryHome(tmpDir, () => {
+          const { byName } = loadAllSkills({});
+          return ["pi-skill", "roam-skill"].filter((name) => byName.has(name));
+        });
+
+      expect(found()).toStrictEqual(["pi-skill"]);
+      vi.stubEnv("PIEXT_AGENT_DIR", "/agent");
+      expect(found()).toStrictEqual(["roam-skill"]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("should mark skills as disabled when all paths have -path in settings", () => {
     const { tmpDir, userSkillsDir } = makeTmpDir();
     try {

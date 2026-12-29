@@ -19,6 +19,7 @@ import { parse as parseYaml } from "yaml";
 
 import { DisableMode } from "./enums.js";
 import { estimateTokens } from "./parser.js";
+import { inRoam } from "./roam.js";
 import type { Settings, SkillInfo } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -1028,7 +1029,7 @@ export function loadAllSkills(
   const defaultScanDirs = [
     path.join(process.cwd(), ".pi", "skills"),
     ...collectAncestorAgentsSkillDirs(process.cwd()),
-    path.join(os.homedir(), ".pi", "agent", "skills"),
+    path.join(os.homedir(), inRoam() ? ".config/pi" : ".pi/agent", "skills"),
     path.join(os.homedir(), ".agents", "skills"),
   ];
 

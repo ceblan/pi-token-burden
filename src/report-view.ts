@@ -12,16 +12,14 @@ import {
 } from "@earendil-works/pi-tui";
 import type { TUI } from "@earendil-works/pi-tui";
 
-import type { BasePromptTraceResult, TraceBucket } from "./base-trace/index.js";
 import { DisableMode } from "./enums.js";
 import { estimateTokens } from "./parser.js";
+import { inRoam } from "./roam.js";
 import {
   reconcileSkillsWithPrompt,
   SkillManagementSession,
 } from "./skill-management-session.js";
 import { formatSkillPromptEntry, formatSkillsPromptSection } from "./skills.js";
-import { SourceTraceReportCache } from "./source-trace-report-cache.js";
-import type { SourceTraceReport } from "./source-trace-report.js";
 import type {
   ParsedPrompt,
   PromptSection,
@@ -365,13 +363,7 @@ function renderTableRow(
 // BudgetOverlay component
 // ---------------------------------------------------------------------------
 
-type Mode =
-  | "sections"
-  | "drilldown"
-  | "tools"
-  | "skill-toggle"
-  | "trace"
-  | "trace-drilldown";
+type Mode = "sections" | "drilldown" | "tools" | "skill-toggle";
 
 interface OverlayState {
   mode: Mode;
@@ -383,9 +375,6 @@ interface OverlayState {
   toolsSection: TableItem | null;
   toolsInactiveExpanded: boolean;
   confirmingDiscard: boolean;
-  traceReport: SourceTraceReport | null;
-  traceLoading: boolean;
-  traceDrilldownBucket: TraceBucket | null;
 }
 
 interface ToolsRow {
@@ -406,9 +395,6 @@ class BudgetOverlay {
     toolsSection: null,
     toolsInactiveExpanded: false,
     confirmingDiscard: false,
-    traceReport: null,
-    traceLoading: false,
-    traceDrilldownBucket: null,
   };
 
   private tableItems: TableItem[];
@@ -421,8 +407,6 @@ class BudgetOverlay {
   private readonly tui: TUI;
   private done: (value: null) => void;
   private onToggleResult?: (result: SkillToggleResult) => boolean;
-  private traceCache = new SourceTraceReportCache();
-  private onRunTrace?: () => Promise<BasePromptTraceResult>;
 
   private cachedWidth?: number;
   private cachedLines?: string[];
@@ -433,8 +417,7 @@ class BudgetOverlay {
     contextWindow: number | undefined,
     discoveredSkills: SkillInfo[],
     done: (value: null) => void,
-    onToggleResult?: (result: SkillToggleResult) => boolean,
-    onRunTrace?: () => Promise<BasePromptTraceResult>
+    onToggleResult?: (result: SkillToggleResult) => boolean
   ) {
     const reconciledSkills = reconcileSkillsWithPrompt(
       discoveredSkills,
@@ -458,7 +441,6 @@ class BudgetOverlay {
     this.tableItems = buildTableItems(parsedWithSkillManagement);
     this.done = done;
     this.onToggleResult = onToggleResult;
-    this.onRunTrace = onRunTrace;
   }
 
   // -----------------------------------------------------------------------
@@ -466,6 +448,11 @@ class BudgetOverlay {
   // -----------------------------------------------------------------------
 
   handleInput(data: string): void {
+    // In Roam the editor would open on the server, not in the user's terminal.
+    if (data === "e" && inRoam() && !this.state.searchActive) {
+      return;
+    }
+
     if (this.state.mode === "skill-toggle") {
       this.handleSkillToggleInput(data);
       return;
@@ -473,11 +460,6 @@ class BudgetOverlay {
 
     if (this.state.mode === "tools") {
       this.handleToolsInput(data);
-      return;
-    }
-
-    if (this.state.mode === "trace" || this.state.mode === "trace-drilldown") {
-      this.handleTraceInput(data);
       return;
     }
 
@@ -519,17 +501,6 @@ class BudgetOverlay {
         this.openSectionInEditor();
       } else if (this.state.mode === "drilldown") {
         this.openDrilldownItemInEditor();
-      }
-      return;
-    }
-
-    if (data === "t") {
-      if (this.state.mode === "sections") {
-        const items = this.getVisibleItems();
-        const selected = items[this.state.selectedIndex];
-        if (selected?.label.startsWith("Base")) {
-          this.runTrace();
-        }
       }
       return;
     }
@@ -586,13 +557,6 @@ class BudgetOverlay {
       itemCount = this.getFilteredSkills().length;
     } else if (this.state.mode === "tools") {
       itemCount = this.getToolsRows().length;
-    } else if (this.state.mode === "trace") {
-      itemCount = this.state.traceReport?.buckets.length ?? 0;
-    } else if (this.state.mode === "trace-drilldown") {
-      const bucket = this.state.traceDrilldownBucket;
-      itemCount = bucket
-        ? (this.state.traceReport?.evidenceForBucket(bucket).length ?? 0)
-        : 0;
     } else {
       itemCount = this.getVisibleItems().length;
     }
@@ -1005,309 +969,6 @@ class BudgetOverlay {
     return this.skillSession.skills;
   }
 
-  // -----------------------------------------------------------------------
-  // Trace mode
-  // -----------------------------------------------------------------------
-
-  private handleTraceInput(data: string): void {
-    if (matchesKey(data, "escape")) {
-      if (this.state.mode === "trace-drilldown") {
-        this.state.mode = "trace";
-        this.state.traceDrilldownBucket = null;
-        this.state.selectedIndex = 0;
-        this.state.scrollOffset = 0;
-        this.invalidate();
-        return;
-      }
-      this.state.mode = "sections";
-      this.state.selectedIndex = 0;
-      this.state.scrollOffset = 0;
-      this.invalidate();
-      return;
-    }
-
-    if (matchesKey(data, "up")) {
-      this.moveSelection(-1);
-      return;
-    }
-
-    if (matchesKey(data, "down")) {
-      this.moveSelection(1);
-      return;
-    }
-
-    if (matchesKey(data, "enter") && this.state.mode === "trace") {
-      this.traceDetailDrillIn();
-      return;
-    }
-
-    if (data === "r") {
-      this.traceCache.clear();
-      this.runTrace({ refresh: true });
-      return;
-    }
-
-    if (data === "e" && this.state.mode === "trace") {
-      this.openTraceBucketInEditor();
-    }
-  }
-
-  private traceDetailDrillIn(): void {
-    const report = this.state.traceReport;
-    if (!report) {
-      return;
-    }
-
-    const bucket = report.buckets[this.state.selectedIndex];
-    if (!bucket || report.evidenceForBucket(bucket).length === 0) {
-      return;
-    }
-
-    this.state.mode = "trace-drilldown";
-    this.state.traceDrilldownBucket = bucket;
-    this.state.selectedIndex = 0;
-    this.state.scrollOffset = 0;
-    this.invalidate();
-  }
-
-  private openTraceBucketInEditor(): void {
-    const report = this.state.traceReport;
-    if (!report) {
-      return;
-    }
-
-    const bucket = report.buckets[this.state.selectedIndex];
-    if (
-      !bucket ||
-      bucket.id === "built-in" ||
-      bucket.id === "shared" ||
-      bucket.id === "unattributed"
-    ) {
-      return;
-    }
-
-    this.launchEditor(bucket.id);
-  }
-
-  private async runTrace(options?: { refresh?: boolean }): Promise<void> {
-    if (!this.onRunTrace || this.state.traceLoading) {
-      return;
-    }
-
-    // Check cache first
-    const baseSection = this.parsed.sections.find((s) =>
-      s.label.startsWith("Base")
-    );
-    if (!baseSection?.content) {
-      return;
-    }
-
-    this.state.traceLoading = true;
-    this.state.mode = "trace";
-    this.invalidate();
-
-    try {
-      this.state.traceReport = await this.traceCache.getOrLoad(
-        this.onRunTrace,
-        options
-      );
-      this.state.traceLoading = false;
-      this.state.selectedIndex = 0;
-      this.state.scrollOffset = 0;
-    } catch {
-      this.state.traceLoading = false;
-      this.state.mode = "sections";
-    }
-    this.invalidate();
-    this.tui.requestRender(true);
-  }
-
-  private renderTrace(
-    lines: string[],
-    innerW: number,
-    row: (content: string) => string,
-    emptyRow: () => string,
-    centerRow: (content: string) => string
-  ): void {
-    lines.push(emptyRow());
-
-    if (this.state.traceLoading) {
-      lines.push(centerRow(dim(italic("Analyzing extensions…"))));
-      lines.push(emptyRow());
-      return;
-    }
-
-    const report = this.state.traceReport;
-    if (!report) {
-      lines.push(centerRow(dim(italic("No trace data"))));
-      lines.push(emptyRow());
-      return;
-    }
-
-    if (
-      this.state.mode === "trace-drilldown" &&
-      this.state.traceDrilldownBucket
-    ) {
-      this.renderTraceDrilldown(lines, innerW, row, emptyRow, centerRow);
-      return;
-    }
-
-    // Status line
-    const status =
-      report.errors.length > 0
-        ? sgr(
-            "33",
-            `Trace partial (${report.errors.length} error${report.errors.length === 1 ? "" : "s"})`
-          )
-        : sgr("32", "Trace complete");
-    const breadcrumb = `${bold("Base prompt")} → ${status}  ${dim("← esc")}`;
-    lines.push(row(breadcrumb));
-    lines.push(emptyRow());
-
-    // Bucket rows
-    const { buckets } = report;
-    if (buckets.length === 0) {
-      lines.push(centerRow(dim(italic("No attributable lines found"))));
-      lines.push(emptyRow());
-      return;
-    }
-
-    const startIdx = this.state.scrollOffset;
-    const endIdx = Math.min(startIdx + MAX_VISIBLE_ROWS, buckets.length);
-
-    for (let i = startIdx; i < endIdx; i++) {
-      const bucket = buckets[i];
-      const isSelected = i === this.state.selectedIndex;
-
-      const prefix = isSelected ? sgr("36", "▸") : dim("·");
-      const tokenStr = `${fmt(bucket.tokens)} tokens`;
-      const pctStr = `${bucket.pctOfBase.toFixed(1)}%`;
-      const countStr = `${bucket.lineCount} line${bucket.lineCount === 1 ? "" : "s"}`;
-      const suffix = `${countStr}  ${tokenStr}  ${pctStr}`;
-
-      const suffixWidth = visibleWidth(suffix);
-      const prefixWidth = 2;
-      const gapMin = 2;
-      const nameMaxWidth = innerW - prefixWidth - suffixWidth - gapMin - 3;
-
-      const label = report.bucketLabel(bucket);
-      const truncatedName = truncateToWidth(
-        isSelected ? bold(sgr("36", label)) : label,
-        nameMaxWidth,
-        "…"
-      );
-      const nameWidth = visibleWidth(truncatedName);
-      const gap = Math.max(
-        1,
-        innerW - prefixWidth - nameWidth - suffixWidth - 3
-      );
-
-      const content = `${prefix} ${truncatedName}${" ".repeat(gap)}${dim(suffix)}`;
-      lines.push(
-        `${dim("│")}${truncateToWidth(` ${content}`, innerW, "…", true)}${dim("│")}`
-      );
-    }
-
-    lines.push(emptyRow());
-
-    // Scroll indicator
-    if (buckets.length > MAX_VISIBLE_ROWS) {
-      const progress = Math.round(
-        ((this.state.selectedIndex + 1) / buckets.length) * 10
-      );
-      const dots = rainbowDots(progress, 10);
-      const countStr = `${this.state.selectedIndex + 1}/${buckets.length}`;
-      lines.push(row(`${dots}  ${dim(countStr)}`));
-      lines.push(emptyRow());
-    }
-  }
-
-  private renderTraceDrilldown(
-    lines: string[],
-    innerW: number,
-    row: (content: string) => string,
-    emptyRow: () => string,
-    centerRow: (content: string) => string
-  ): void {
-    const bucket = this.state.traceDrilldownBucket;
-    if (!bucket) {
-      return;
-    }
-    const report = this.state.traceReport;
-    const evidence = report?.evidenceForBucket(bucket) ?? [];
-
-    const label = report?.bucketLabel(bucket) ?? bucket.label;
-    const breadcrumb = `${bold(label)}  ${dim("← esc to go back")}`;
-    lines.push(row(breadcrumb));
-    lines.push(emptyRow());
-
-    if (evidence.length === 0) {
-      lines.push(centerRow(dim(italic("No evidence lines"))));
-      lines.push(emptyRow());
-      return;
-    }
-
-    const startIdx = this.state.scrollOffset;
-    const endIdx = Math.min(startIdx + MAX_VISIBLE_ROWS, evidence.length);
-
-    for (let i = startIdx; i < endIdx; i++) {
-      const e = evidence[i];
-      const isSelected = i === this.state.selectedIndex;
-
-      const prefix = isSelected ? sgr("36", "▸") : dim("·");
-      const tokenStr = `${fmt(e.tokens)} tok`;
-      const kindLabel = e.kind === "tool-line" ? "tool" : "guide";
-      const suffix = `${kindLabel}  ${tokenStr}`;
-
-      const suffixWidth = visibleWidth(suffix);
-      const prefixWidth = 2;
-      const gapMin = 2;
-      const nameMaxWidth = innerW - prefixWidth - suffixWidth - gapMin - 3;
-
-      const lineText = e.line.startsWith("- ") ? e.line.slice(2) : e.line;
-      const truncatedLine = truncateToWidth(
-        isSelected ? bold(sgr("36", lineText)) : lineText,
-        nameMaxWidth,
-        "…"
-      );
-      const lineWidth = visibleWidth(truncatedLine);
-      const gap = Math.max(
-        1,
-        innerW - prefixWidth - lineWidth - suffixWidth - 3
-      );
-
-      const content = `${prefix} ${truncatedLine}${" ".repeat(gap)}${dim(suffix)}`;
-      lines.push(
-        `${dim("│")}${truncateToWidth(` ${content}`, innerW, "…", true)}${dim("│")}`
-      );
-    }
-
-    lines.push(emptyRow());
-
-    // Scroll indicator
-    if (evidence.length > MAX_VISIBLE_ROWS) {
-      const progress = Math.round(
-        ((this.state.selectedIndex + 1) / evidence.length) * 10
-      );
-      const dots = rainbowDots(progress, 10);
-      const countStr = `${this.state.selectedIndex + 1}/${evidence.length}`;
-      lines.push(row(`${dots}  ${dim(countStr)}`));
-      lines.push(emptyRow());
-    }
-
-    // Show contributors for shared bucket
-    if (bucket.id === "shared") {
-      const selectedEvidence = evidence[this.state.selectedIndex];
-      if (selectedEvidence && selectedEvidence.contributors.length > 1) {
-        lines.push(row(dim("Contributors:")));
-        for (const c of selectedEvidence.contributors) {
-          lines.push(row(dim(`  • ${c}`)));
-        }
-        lines.push(emptyRow());
-      }
-    }
-  }
-
   private renderSkillToggle(
     lines: string[],
     innerW: number,
@@ -1400,7 +1061,7 @@ class BudgetOverlay {
     lines.push(
       row(
         dim(
-          `${sgr("32", "●")} on  ${sgr("33", "◐")} hidden  ${sgr("31", "○")} disabled  ${sgr("35", "²")} duplicates`
+          `${sgr("32", "●")} on  ${sgr("33", "◐")} hidden  ${inRoam() ? "" : `${sgr("31", "○")} disabled  `}${sgr("35", "²")} duplicates`
         )
       )
     );
@@ -1537,16 +1198,11 @@ class BudgetOverlay {
     lines.push(emptyRow());
     lines.push(divider());
 
-    // Zone 3: Interactive table, skill toggle, or trace
+    // Zone 3: Interactive table, skill toggle, or tools
     if (this.state.mode === "skill-toggle") {
       this.renderSkillToggle(lines, innerW, row, emptyRow, centerRow);
     } else if (this.state.mode === "tools") {
       this.renderToolsView(lines, innerW, row, emptyRow, centerRow);
-    } else if (
-      this.state.mode === "trace" ||
-      this.state.mode === "trace-drilldown"
-    ) {
-      this.renderTrace(lines, innerW, row, emptyRow, centerRow);
     } else {
       this.renderInteractiveTable(lines, innerW, row, emptyRow, centerRow);
     }
@@ -1555,32 +1211,22 @@ class BudgetOverlay {
     lines.push(divider());
     lines.push(emptyRow());
 
+    const editHint = (verb: string): string =>
+      inRoam() ? "" : `  ${italic("e")} ${verb}`;
     let hints: string;
     if (this.state.mode === "skill-toggle") {
-      hints = `${italic("↑↓")} navigate  ${italic("enter")} cycle state  ${italic("e")} edit  ${italic("/")} search  ${italic("ctrl+s")} save  ${italic("esc")} back`;
+      hints = `${italic("↑↓")} navigate  ${italic("enter")} cycle state${editHint("edit")}  ${italic("/")} search  ${italic("ctrl+s")} save  ${italic("esc")} back`;
     } else if (this.state.mode === "tools") {
       const selectedTool = this.getToolsRows()[this.state.selectedIndex];
-      const viewHint = selectedTool?.content ? `  ${italic("e")} view` : "";
+      const viewHint = selectedTool?.content ? editHint("view") : "";
       hints = `${italic("↑↓")} navigate  ${italic("enter")} toggle${viewHint}  ${italic("esc")} back`;
-    } else if (this.state.mode === "trace") {
-      hints = `${italic("↑↓")} navigate  ${italic("enter")} details  ${italic("e")} open  ${italic("r")} refresh  ${italic("esc")} back`;
-    } else if (this.state.mode === "trace-drilldown") {
-      hints = `${italic("↑↓")} navigate  ${italic("esc")} back`;
     } else if (this.state.mode === "drilldown") {
       const hasEditableItems = this.state.drilldownSection?.children?.some(
         (c) => c.label.startsWith("/") || c.content
       );
-      hints = hasEditableItems
-        ? `${italic("↑↓")} navigate  ${italic("e")} edit  ${italic("/")} search  ${italic("esc")} back`
-        : `${italic("↑↓")} navigate  ${italic("/")} search  ${italic("esc")} back`;
+      hints = `${italic("↑↓")} navigate${hasEditableItems ? editHint("edit") : ""}  ${italic("/")} search  ${italic("esc")} back`;
     } else {
-      // sections mode
-      const items = this.getVisibleItems();
-      const selected = items[this.state.selectedIndex];
-      const isBase = selected?.label.startsWith("Base");
-      const traceHint =
-        isBase && this.onRunTrace ? `  ${italic("t")} trace` : "";
-      hints = `${italic("↑↓")} navigate  ${italic("enter")} drill-in  ${italic("e")} view${traceHint}  ${italic("/")} search  ${italic("esc")} close`;
+      hints = `${italic("↑↓")} navigate  ${italic("enter")} drill-in${editHint("view")}  ${italic("/")} search  ${italic("esc")} close`;
     }
     lines.push(centerRow(dim(hints)));
 
@@ -1662,8 +1308,7 @@ export async function showReport(
   contextWindow: number | undefined,
   ctx: ExtensionCommandContext,
   discoveredSkills?: SkillInfo[],
-  onToggleResult?: (result: SkillToggleResult) => boolean,
-  onRunTrace?: () => Promise<BasePromptTraceResult>
+  onToggleResult?: (result: SkillToggleResult) => boolean
 ): Promise<void> {
   await ctx.ui.custom<null>(
     (tui, _theme, _kb, done) => {
@@ -1673,8 +1318,7 @@ export async function showReport(
         contextWindow,
         discoveredSkills ?? [],
         done,
-        onToggleResult,
-        onRunTrace
+        onToggleResult
       );
       return {
         render: (width: number) => overlay.render(width),

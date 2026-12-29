@@ -2,11 +2,11 @@
 
 `pi-token-burden` is a pi extension that parses the assembled system prompt and shows where context-window tokens are spent via an interactive `/token-burden` TUI overlay.
 
-The overlay offers a stacked bar visualization, drill-down tables, fuzzy search, skill management, and source-tracing views.
+The overlay offers a stacked bar visualization, drill-down tables, fuzzy search, and skill management.
 
 ## What is this?
 
-Turns the opaque assembled system prompt into an inspectable budget: base prompt, AGENTS files, skills, metadata, tool definitions, and trace buckets.
+Turns the opaque assembled system prompt into an inspectable budget: base prompt, AGENTS files, skills, metadata, and tool definitions.
 
 It exists so users can see, and act on, the real token cost of every component pi injects into a session.
 
@@ -17,7 +17,7 @@ Shipped feature set across multiple tagged releases; the migration memory record
 - v0.4.0+ feature set released and published to npm.
 - Parses the assembled system prompt into base prompt, AGENTS files, skills, metadata, and tool definitions.
 - Estimates tokens with `gpt-tokenizer` using the `o200k_base` encoding.
-- Provides the `BudgetOverlay` TUI interactions: keyboard navigation and drill-down; fuzzy search via `/`; skill toggle mode with Enabled / Hidden / Disabled states; open-in-editor with `e` for skills, AGENTS files, raw sections, and tool-definition JSON; base prompt source tracing with `t` on the Base prompt.
+- Provides the `BudgetOverlay` TUI interactions: keyboard navigation and drill-down; fuzzy search via `/`; skill toggle mode with Enabled / Hidden / Disabled states; open-in-editor with `e` for skills, AGENTS files, raw sections, and tool-definition JSON.
 - Test baseline from migrated memory: 111 unit tests and 29 e2e TUI tests.
 
 ## Tech stack
@@ -55,5 +55,4 @@ Next milestone from migrated memory: **Actionable insights** — suggest which s
 
 Known limitations that shape future work.
 
-- Base prompt tracing currently finds mostly built-in pi-core content; extension tools are sent via the LLM function-calling API rather than literal system-prompt text.
-- Deep diff mode using subprocess counterfactuals remains deferred for pathological attribution cases.
+- In Pi Roam, a new session shows only its tools until the first message ([[architecture/token-budget-pipeline#Token Budget Pipeline#Pi Roam]]).

@@ -1,6 +1,7 @@
 import { ToolEnvelope } from "./enums.js";
 import {
   estimateTokens,
+  parsePromptSections,
   parseSystemPrompt,
   buildToolDefinitionsSection,
   toolEnvelopeForModel,
@@ -471,6 +472,79 @@ function toolPayload(tool: {
     parameters: tool.parameters,
   };
 }
+
+describe("parsePromptSections()", () => {
+  const named = {
+    codemode: "<codemode>\nTools that scripts can call.\n</codemode>",
+    identity: "<identity>\nYou are the agent of this server.\n</identity>",
+    project_context: "Project-specific instructions and guidelines:",
+    "/work/AGENTS.md":
+      '<project_instructions path="/work/AGENTS.md">\n# Work rules\n</project_instructions>',
+    "/work/app/AGENTS.md":
+      '<project_instructions path="/work/app/AGENTS.md">\n# App rules, a bit longer\n</project_instructions>',
+    skills: [
+      "The following skills provide specialized instructions for specific tasks.",
+      "",
+      "<available_skills>",
+      "  <skill>",
+      "    <name>tdd</name>",
+      "    <description>Test first</description>",
+      "    <location>/home/u/.agents/skills/tdd/SKILL.md</location>",
+      "  </skill>",
+      "</available_skills>",
+    ].join("\n"),
+    machine: "<machine>\nTools run in /work/app.\n</machine>",
+  };
+  const prompt = Object.values(named).join("\n\n");
+
+  function tokenSum(rows: { tokens: number }[] = []): number {
+    return rows.reduce((sum, row) => sum + row.tokens, 0);
+  }
+
+  it("gives every context file, skill and host section its own row", () => {
+    const result = parsePromptSections(prompt, named);
+
+    expect(
+      result.sections.map((section) => [
+        section.label,
+        section.children?.map((child) => child.label),
+      ])
+    ).toStrictEqual([
+      ["Base prompt", ["codemode", "identity", "machine"]],
+      [
+        "Context files (AGENTS.md / CLAUDE.md)",
+        [
+          "Context wrapper / overhead",
+          "/work/AGENTS.md",
+          "/work/app/AGENTS.md",
+        ],
+      ],
+      ["Skills (1)", ["tdd", "Skills preamble / XML overhead"]],
+    ]);
+    expect(result.skills.map((skill) => skill.name)).toStrictEqual(["tdd"]);
+  });
+
+  it("reconciles every level to the prompt total", () => {
+    const result = parsePromptSections(prompt, named);
+
+    expect(result.totalTokens).toBe(estimateTokens(prompt));
+    expect(tokenSum(result.sections)).toBe(result.totalTokens);
+    for (const section of result.sections) {
+      expect(tokenSum(section.children)).toBe(section.tokens);
+    }
+  });
+
+  it("counts a prompt without named sections as base prompt", () => {
+    const replaced = "A prompt an extension replaced whole.";
+
+    expect(parsePromptSections(replaced, {}).sections).toStrictEqual([
+      expect.objectContaining({
+        label: "Base prompt",
+        tokens: estimateTokens(replaced),
+      }),
+    ]);
+  });
+});
 
 describe("toolEnvelopeForModel()", () => {
   it("maps non-OpenAI pi model APIs to API-specific tool envelopes", () => {

@@ -58,42 +58,33 @@ and `/` to fuzzy-search items.
   <br/><em>Tool definitions with per-tool JSON schemas and envelope overhead</em>
 </p>
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Whamp/pi-token-burden/main/screenshot-trace.png" alt="Base prompt trace view" width="720" />
-  <br/><em>Base prompt source attribution (press <code>t</code> on Base prompt)</em>
-</p>
-
 ### Keyboard shortcuts
 
-| Key       | Context           | Action                                       |
-| --------- | ----------------- | -------------------------------------------- |
-| `↑` / `↓` | All modes         | Navigate rows                                |
-| `Enter`   | Sections          | Drill into children or enter skill-toggle    |
-| `/`       | Sections/skills   | Fuzzy search                                 |
-| `e`       | Sections          | Open the selected section in `$EDITOR`       |
-| `e`       | Context drilldown | Open the context file in `$EDITOR`           |
-| `Enter`   | Tools view        | Expand/collapse the Inactive group           |
-| `e`       | Tools view        | Open tool JSON definition in `$EDITOR`       |
-| `t`       | Sections          | Trace Base prompt sources (attribution view) |
-| `s`       | Sections          | Enter skill-toggle mode                      |
-| `Enter`   | Skill-toggle      | Cycle skill state (on → hidden → disabled)   |
-| `Ctrl+S`  | Skill-toggle      | Save pending skill changes                   |
-| `Enter`   | Trace view        | Drill into bucket (line-level evidence)      |
-| `r`       | Trace view        | Refresh trace                                |
-| `Esc`     | Any               | Go back / close overlay                      |
+| Key       | Context           | Action                                     |
+| --------- | ----------------- | ------------------------------------------ |
+| `↑` / `↓` | All modes         | Navigate rows                              |
+| `Enter`   | Sections          | Drill into children or enter skill-toggle  |
+| `/`       | Sections/skills   | Fuzzy search                               |
+| `e`       | Sections          | Open the selected section in `$EDITOR`     |
+| `e`       | Context drilldown | Open the context file in `$EDITOR`         |
+| `Enter`   | Tools view        | Expand/collapse the Inactive group         |
+| `e`       | Tools view        | Open tool JSON definition in `$EDITOR`     |
+| `s`       | Sections          | Enter skill-toggle mode                    |
+| `Enter`   | Skill-toggle      | Cycle skill state (on → hidden → disabled) |
+| `Ctrl+S`  | Skill-toggle      | Save pending skill changes                 |
+| `Esc`     | Any               | Go back / close overlay                    |
 
-### Base prompt source tracing
+### Pi Roam
 
-Press `t` when the cursor is on the **Base prompt** row to run an on-demand
-attribution trace. This analyzes extension tool registrations and matches their
-prompt snippets and guidelines against the lines in the Base prompt, showing:
+The extension also runs inside Pi Roam, in the `carlos.piext` extension host.
+There it differs from pi:
 
-- **Built-in/core** — tools and guidelines hardcoded in pi
-- **Extension buckets** — lines contributed by specific extensions
-- **Shared** — lines registered by multiple extensions
-- **Unattributed** — lines that couldn't be matched to any source
-
-Press `Enter` on any bucket to see line-level evidence with per-line token counts.
+- The breakdown uses the prompt sections Roam names. Press `Enter` on **Base prompt** to see what each of Roam's own
+  sections costs.
+- Until a session's first message, only the tools are counted: Roam assembles the prompt with that message.
+- It does not watch provider requests, so text that other extensions add to the prompt on each turn is not counted.
+- Skills can be shown or hidden, not disabled, and Roam picks the change up without a reload.
+- `e` does nothing: the editor would open on the server.
 
 ### Tool definitions
 
@@ -134,8 +125,8 @@ not character-based approximations.
 git clone https://github.com/Whamp/pi-token-burden.git
 cd pi-token-burden
 pnpm install
-pnpm run test     # 153 unit tests
-pnpm run test:e2e # 33 e2e tests (requires tmux)
+pnpm run test     # 180 unit tests
+pnpm run test:e2e # 25 e2e tests (requires tmux)
 pnpm run check    # lint, typecheck, format, dead code, duplicates, tests
 ```
 

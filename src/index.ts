@@ -1,33 +1,24 @@
 import * as os from "node:os";
 import * as path from "node:path";
 
-import {
-  discoverAndLoadExtensions,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
 import {
-  attributeBasePrompt,
-  extractBaseLines,
-  extractContributions,
-} from "./base-trace/index.js";
-import type { BasePromptTraceResult } from "./base-trace/index.js";
-import type { LoadedExtension } from "./base-trace/types.js";
-import {
   buildToolDefinitionsSection,
   estimateTokens,
+  parsePromptSections,
   parseSystemPrompt,
   toolEnvelopeForModel,
 } from "./parser.js";
 import { showReport } from "./report-view.js";
+import { currentPromptSections, inRoam } from "./roam.js";
 import { saveSkillToggleResult } from "./skill-save.js";
 import {
   SkillVisibilityStore,
   loadSettings,
 } from "./skill-visibility-store.js";
 import { loadAllSkills } from "./skills.js";
-import type { Settings } from "./types.js";
+import type { ParsedPrompt, Settings } from "./types.js";
 import {
   computeWireFingerprint,
   extractSystemTextFromPayload,
@@ -72,31 +63,45 @@ interface WireCapture {
 
 let lastWireCapture: WireCapture | null = null;
 
+/** Roam names its prompt sections; pi's are detected in the text. */
+function breakDownPrompt(
+  prompt: string,
+  sessionManager: unknown
+): ParsedPrompt {
+  return inRoam()
+    ? parsePromptSections(prompt, currentPromptSections(sessionManager))
+    : parseSystemPrompt(prompt);
+}
+
 const extension: ExtensionFactory = (pi) => {
-  pi.on("before_provider_request", (event, ctx) => {
-    const { payload } = event as { payload?: unknown };
-    const systemText = extractSystemTextFromPayload(payload);
-    const toolsJson = extractToolsJsonFromPayload(payload);
-    // Only cache payloads that carry both a system prompt and the tool list.
-    // Side requests (compaction, summaries, titles) use a different system
-    // prompt and no tools — caching those would poison the next report.
-    if (!systemText || !toolsJson) {
-      return;
-    }
-    lastWireCapture = {
-      systemPrompt: systemText,
-      toolsJson,
-      fingerprint: computeWireFingerprint({
-        api: ctx.model?.api,
-        provider: ctx.model?.provider,
-        id: ctx.model?.id,
-        activeTools: pi.getActiveTools(),
-      }),
-      capturedAt: new Date().toISOString(),
-    };
-    // Deliberately return nothing: the payload must reach the provider
-    // unmodified. This handler is observation-only.
-  });
+  // Roam sends each hooked request body through the extension host: too much
+  // for every request of every session, for a report opened now and then.
+  if (!inRoam()) {
+    pi.on("before_provider_request", (event, ctx) => {
+      const { payload } = event as { payload?: unknown };
+      const systemText = extractSystemTextFromPayload(payload);
+      const toolsJson = extractToolsJsonFromPayload(payload);
+      // Only cache payloads that carry both a system prompt and the tool list.
+      // Side requests (compaction, summaries, titles) use a different system
+      // prompt and no tools — caching those would poison the next report.
+      if (!systemText || !toolsJson) {
+        return;
+      }
+      lastWireCapture = {
+        systemPrompt: systemText,
+        toolsJson,
+        fingerprint: computeWireFingerprint({
+          api: ctx.model?.api,
+          provider: ctx.model?.provider,
+          id: ctx.model?.id,
+          activeTools: pi.getActiveTools(),
+        }),
+        capturedAt: new Date().toISOString(),
+      };
+      // Deliberately return nothing: the payload must reach the provider
+      // unmodified. This handler is observation-only.
+    });
+  }
 
   pi.registerCommand("token-burden", {
     description: "Show token budget breakdown and manage skills",
@@ -116,7 +121,7 @@ const extension: ExtensionFactory = (pi) => {
       // Prefer the payload actually sent to the provider: it includes any
       // per-request appends contributed by before_agent_start handlers.
       const prompt = wirePrompt ?? basePrompt;
-      const parsed = parseSystemPrompt(prompt);
+      const parsed = breakDownPrompt(prompt, ctx.sessionManager);
 
       // Surface per-request appends the base prompt does not know about, so
       // their cost is visible instead of hidden inside the unaccounted tail.
@@ -201,85 +206,33 @@ const extension: ExtensionFactory = (pi) => {
 
       const { skills, byName } = loadAllSkills(settings, undefined, agentDir);
 
-      const onRunTrace = async (): Promise<BasePromptTraceResult> => {
-        const sm = SettingsManager.create(process.cwd(), agentDir);
-        const configuredPaths = sm.getExtensionPaths();
-        const { extensions, errors: loadErrors } =
-          await discoverAndLoadExtensions(
-            configuredPaths,
-            process.cwd(),
-            agentDir
-          );
-
-        const contributions = extractContributions(
-          extensions as unknown as LoadedExtension[]
-        );
-
-        const baseSection = parsed.sections.find((s) =>
-          s.label.startsWith("Base")
-        );
-        const baseText = baseSection?.content ?? "";
-        const { toolLines, guidelineLines } = extractBaseLines(baseText);
-        const baseTokens = estimateTokens(baseText);
-
-        const { buckets, evidence } = attributeBasePrompt(
-          toolLines,
-          guidelineLines,
-          contributions,
-          baseTokens,
-          estimateTokens
-        );
-
-        const traceErrors = loadErrors.map((e) => ({
-          source: e.path,
-          message: e.error,
-        }));
-
-        return {
-          fingerprint: extensions
-            .map((e) => e.path)
-            .toSorted()
-            .join("|"),
-          generatedAt: new Date().toISOString(),
-          baseTokens,
-          buckets,
-          evidence,
-          errors: traceErrors,
-        };
-      };
-
       let needsReload = false; // @lat: [[architecture/skill-visibility-store#Auto-reload after save]]
 
-      await showReport(
-        parsed,
-        contextWindow,
-        ctx,
-        skills,
-        (result) => {
-          const outcome = saveSkillToggleResult(result, (changes) => {
-            visibilityStore.applyChanges(changes, byName);
-          });
+      await showReport(parsed, contextWindow, ctx, skills, (result) => {
+        const outcome = saveSkillToggleResult(result, (changes) => {
+          visibilityStore.applyChanges(changes, byName);
+        });
 
-          if (!outcome.ok) {
-            ctx.ui.notify(
-              `Failed to save settings: ${outcome.errorMessage}`,
-              "error"
-            );
-            return false;
-          }
+        if (!outcome.ok) {
+          ctx.ui.notify(
+            `Failed to save settings: ${outcome.errorMessage}`,
+            "error"
+          );
+          return false;
+        }
 
-          if (outcome.saved) {
-            needsReload = true;
-            ctx.ui.notify(
-              `Skills updated: ${outcome.summary}. Reloading…`,
-              "info"
-            );
-          }
+        if (outcome.saved) {
+          // Roam watches the skill files itself, and a reload there restarts
+          // every extension of the session.
+          needsReload = !inRoam();
+          ctx.ui.notify(
+            `Skills updated: ${outcome.summary}.${needsReload ? " Reloading…" : ""}`,
+            "info"
+          );
+        }
 
-          return true;
-        },
-        onRunTrace
-      );
+        return true;
+      });
 
       // The overlay is closed — safe to reload. Multiple Ctrl+S inside one
       // overlay session coalesce into a single reload here.

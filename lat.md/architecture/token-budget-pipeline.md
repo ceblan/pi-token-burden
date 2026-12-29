@@ -1,6 +1,6 @@
 # Token Budget Pipeline
 
-End-to-end flow that turns the assembled pi system prompt into an inspectable token budget: from prompt capture, through section parsing and token estimation, to TUI rendering and on-demand source tracing.
+End-to-end flow that turns the assembled pi system prompt into an inspectable token budget: from prompt capture, through section parsing and token estimation, to TUI rendering.
 
 ## Purpose
 
@@ -8,14 +8,14 @@ End-to-end flow that turns the assembled pi system prompt into an inspectable to
 
 ## Architecture
 
-Module dependency graph from the entry point through parsing, rendering, and the base-trace subsystem.
+Module dependency graph from the entry point through parsing and rendering.
 
 ```text
 index.ts ──→ parser.ts ──→ types.ts
    │              │
    ├──→ report-view.ts ──→ utils.ts ──→ types.ts
    │
-   └──→ base-trace/ ──→ attribution.ts, base-lines.ts, extension-inspector.ts, cache.ts
+   └──→ roam.ts (also used by report-view.ts, skills.ts, skill-management-session.ts)
 ```
 
 ## Data flow
@@ -28,17 +28,16 @@ How a prompt becomes a rendered budget, step by step.
 4. `src/report-view.ts` renders the parsed data in `BudgetOverlay` using a TUI custom overlay.
 5. `src/utils.ts` supports fuzzy filtering and proportional bar segments.
 
-## Source tracing flow
+## Pi Roam
 
-On-demand attribution of the Base prompt to its contributing sources.
+What changes when the extension runs in Pi Roam, inside the `carlos.piext` extension host of pi-roam-tui.
 
-1. `discoverAndLoadExtensions()` loads extension metadata (pi-core internal, not in this repo).
-2. `extractContributions()` reads prompt snippets and guidelines from loaded extensions ([[src/base-trace/extension-inspector.ts#extractContributions]]).
-3. `extractBaseLines()` extracts attributable base-prompt lines ([[src/base-trace/base-lines.ts#extractBaseLines]]).
-4. `attributeBasePrompt()` normalizes and matches evidence into buckets ([[src/base-trace/attribution.ts#attributeBasePrompt]]).
-5. `BasePromptTraceResult` is cached by fingerprint in `base-trace/cache.ts`.
+[[src/roam.ts#inRoam]] detects it by `PIEXT_AGENT_DIR`, which that host always sets. In pi nothing here applies.
 
-Tracing is user-triggered with `t` on the Base prompt so the default overlay stays fast.
+- **Breakdown**: Roam names its prompt sections, and [[src/roam.ts#currentPromptSections]] replays them from the session. [[src/parser.ts#parsePromptSections]] groups the context files and the skills; every other section is a child of the base prompt. Nothing is detected by markers.
+- **No wire capture**: Roam sends each hooked request body through the host, in every session, and a failed hook stops the request. The report does without it, so text that extensions append per turn is not counted.
+- **Skills**: Disabled lives in pi's `settings.json`, which Roam does not read, so [[src/skill-management-session.ts#SkillManagementSession]] cycles only Enabled and Hidden. Roam watches the skill files, so saving does not reload the host. Home skills come from `~/.config/pi/skills`.
+- **No editor**: `e` would open on the server, away from the user's terminal.
 
 ## Section boundary detection
 
@@ -52,25 +51,25 @@ Failure mode this guards against: if neither skills marker matched, the Context 
 
 Project files and their roles in the pipeline.
 
-| Path                                        | Purpose                                                                                                                      |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `src/index.ts`                              | Extension entry: registers `/token-burden`, wires trace                                                                      |
-| `src/parser.ts`                             | Parses system prompt into sections; token estimation ([[src/parser.ts#parseSystemPrompt]], [[src/parser.ts#estimateTokens]]) |
-| `src/report-view.ts`                        | Stateful TUI overlay (`BudgetOverlay`): keyboard handling, drill-downs, editor handoff, trace mode                           |
-| `src/utils.ts`                              | `fuzzyFilter()` search and `buildBarSegments()` bar chart ([[src/utils.ts#fuzzyFilter]], [[src/utils.ts#buildBarSegments]])  |
-| `src/types.ts`                              | Shared types: `ParsedPrompt`, `PromptSection`, `TableItem`                                                                   |
-| `src/enums.ts`                              | `DisableMode` enum for skill states                                                                                          |
-| `src/skills.ts`                             | Filesystem skill discovery matching pi scan order ([[src/skills.ts#scanSkillDir]], [[src/skills.ts#loadAllSkills]])          |
-| `src/skills-persistence.ts`                 | Settings / frontmatter persistence for skill toggles (compat re-exports from skill-visibility-store)                            |
-| `src/skill-visibility-store.ts`            | Atomic writes, snapshot isolation, shape validation, and guarded applyChanges ([[architecture/skill-visibility-store]])         |
-| `src/base-trace/`                           | Attribution subsystem for base-prompt source tracing                                                                         |
-| `src/*.test.ts`, `src/base-trace/*.test.ts` | Colocated unit tests (195 tests, 17 files)                                                                                   |
-| `src/e2e/tmux-harness.ts`                   | Tmux automation for e2e TUI tests ([[src/e2e/tmux-harness.ts#TmuxHarness]])                                                  |
-| `src/e2e/*.test.ts`                         | E2e TUI tests (4 files)                                                                                                      |
-| `vitest.config.e2e.ts`                      | Vitest config for e2e tests (30s timeout)                                                                                    |
-| `CHANGELOG.md`                              | Auto-generated changelog (do not edit manually)                                                                              |
-| `scripts/`                                  | Shell scripts (`check.sh`, `fix.sh`)                                                                                         |
-| `docs/plans/`                               | Implementation plans                                                                                                         |
+| Path                            | Purpose                                                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `src/index.ts`                  | Extension entry: registers `/token-burden`                                                                                   |
+| `src/parser.ts`                 | Parses system prompt into sections; token estimation ([[src/parser.ts#parseSystemPrompt]], [[src/parser.ts#estimateTokens]]) |
+| `src/report-view.ts`            | Stateful TUI overlay (`BudgetOverlay`): keyboard handling, drill-downs, editor handoff                                       |
+| `src/utils.ts`                  | `fuzzyFilter()` search and `buildBarSegments()` bar chart ([[src/utils.ts#fuzzyFilter]], [[src/utils.ts#buildBarSegments]])  |
+| `src/types.ts`                  | Shared types: `ParsedPrompt`, `PromptSection`, `TableItem`                                                                   |
+| `src/enums.ts`                  | `DisableMode` enum for skill states                                                                                          |
+| `src/skills.ts`                 | Filesystem skill discovery matching pi scan order ([[src/skills.ts#scanSkillDir]], [[src/skills.ts#loadAllSkills]])          |
+| `src/skills-persistence.ts`     | Settings / frontmatter persistence for skill toggles (compat re-exports from skill-visibility-store)                         |
+| `src/skill-visibility-store.ts` | Atomic writes, snapshot isolation, shape validation, and guarded applyChanges ([[architecture/skill-visibility-store]])      |
+| `src/roam.ts`                   | Pi Roam detection and its named prompt sections ([[architecture/token-budget-pipeline#Token Budget Pipeline#Pi Roam]])       |
+| `src/*.test.ts`                 | Colocated unit tests (180 tests, 13 files)                                                                                   |
+| `src/e2e/tmux-harness.ts`       | Tmux automation for e2e TUI tests ([[src/e2e/tmux-harness.ts#TmuxHarness]])                                                  |
+| `src/e2e/*.test.ts`             | E2e TUI tests (3 files)                                                                                                      |
+| `vitest.config.e2e.ts`          | Vitest config for e2e tests (30s timeout)                                                                                    |
+| `CHANGELOG.md`                  | Auto-generated changelog (do not edit manually)                                                                              |
+| `scripts/`                      | Shell scripts (`check.sh`, `fix.sh`)                                                                                         |
+| `docs/plans/`                   | Implementation plans                                                                                                         |
 
 ## Utilities
 

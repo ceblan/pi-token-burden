@@ -10,6 +10,7 @@ type CommandHandler = (
   args: string[],
   ctx: {
     getSystemPrompt(): string;
+    sessionManager?: unknown;
     getContextUsage(): { contextWindow?: number } | null;
     hasUI: boolean;
     model?: { api?: string; provider?: string; contextWindow?: number };
@@ -26,6 +27,10 @@ interface ToolDefinition {
 
 interface ParserModule {
   parseSystemPrompt(prompt: string): ParsedPrompt;
+  parsePromptSections(
+    prompt: string,
+    named: Record<string, string>
+  ): ParsedPrompt;
   buildToolDefinitionsSection(
     tools: ToolDefinition[],
     activeToolNames?: string[],
@@ -48,6 +53,7 @@ function requireHandler(handler: CommandHandler | null): CommandHandler {
 }
 
 const parseSystemPromptMock = vi.fn<ParserModule["parseSystemPrompt"]>();
+const parsePromptSectionsMock = vi.fn<ParserModule["parsePromptSections"]>();
 const buildToolDefinitionsSectionMock =
   vi.fn<ParserModule["buildToolDefinitionsSection"]>();
 const estimateTokensMock = vi.fn<ParserModule["estimateTokens"]>();
@@ -95,6 +101,7 @@ vi.mock<SkillsModule>(import("./skills.js"), () => ({
 
 vi.mock<ParserModule>(import("./parser.js"), () => ({
   parseSystemPrompt: parseSystemPromptMock,
+  parsePromptSections: parsePromptSectionsMock,
   buildToolDefinitionsSection: buildToolDefinitionsSectionMock,
   estimateTokens: estimateTokensMock,
   toolEnvelopeForModel: toolEnvelopeForModelMock,
@@ -263,5 +270,89 @@ describe("skill save reload", () => {
     });
 
     expect(reloadMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("in Roam", () => {
+  const empty: ParsedPrompt = {
+    sections: [],
+    totalChars: 0,
+    totalTokens: 0,
+    skills: [],
+  };
+
+  async function register(): Promise<{
+    handler: CommandHandler;
+    hooks: string[];
+  }> {
+    vi.clearAllMocks();
+    buildToolDefinitionsSectionMock.mockReturnValue(null);
+    let handler: CommandHandler | null = null;
+    const hooks: string[] = [];
+    const { default: extension } = await import("./index.js");
+    extension({
+      registerCommand: (
+        _name: string,
+        { handler: registeredHandler }: { handler: CommandHandler }
+      ) => {
+        handler = registeredHandler;
+      },
+      on: (event: string) => {
+        hooks.push(event);
+      },
+      getAllTools: () => [],
+      getActiveTools: () => [],
+    } as never);
+    return { handler: requireHandler(handler), hooks };
+  }
+
+  it("does not watch provider requests, unlike in pi", async () => {
+    const inPi = await register();
+    vi.stubEnv("PIEXT_AGENT_DIR", "/agent");
+    const inRoam = await register();
+
+    expect(inPi.hooks).toStrictEqual(["before_provider_request"]);
+    expect(inRoam.hooks).toStrictEqual([]);
+  });
+
+  it("measures the named sections and saves without reloading the host", async () => {
+    vi.stubEnv("PIEXT_AGENT_DIR", "/agent");
+    const { handler } = await register();
+    parsePromptSectionsMock.mockReturnValue(empty);
+    showReportMock.mockImplementation(async (...args: unknown[]) => {
+      const onToggleResult = args[4] as (result: {
+        applied: boolean;
+        changes: Map<string, string>;
+      }) => boolean;
+      onToggleResult({
+        applied: true,
+        changes: new Map([["some-skill", "hidden"]]),
+      });
+    });
+    const reload = vi.fn(async () => {});
+    const notify = vi.fn<(message: string, level: string) => void>();
+
+    await handler([], {
+      getSystemPrompt: () => "<where>here</where>",
+      sessionManager: {
+        buildSessionProjection: () => ({
+          messages: [
+            { role: "system", sections: { where: "<where>here</where>" } },
+          ],
+        }),
+      },
+      getContextUsage: () => null,
+      hasUI: true,
+      ui: { notify },
+      reload,
+    });
+
+    expect(parseSystemPromptMock).not.toHaveBeenCalled();
+    expect(parsePromptSectionsMock).toHaveBeenCalledWith(
+      "<where>here</where>",
+      { where: "<where>here</where>" }
+    );
+    expect(notify).toHaveBeenCalledWith("Skills updated: 1 hidden.", "info");
+    expect(reload).not.toHaveBeenCalled();
   });
 });

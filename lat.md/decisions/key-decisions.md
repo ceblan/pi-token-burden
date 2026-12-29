@@ -1,6 +1,6 @@
 # Key Decisions
 
-Architectural and product decisions preserved as durable context: token counting, overlay design, skill management, editor handoff, base-prompt tracing, and tool-definition accounting.
+Architectural and product decisions preserved as durable context: token counting, overlay design, skill management, editor handoff, and tool-definition accounting.
 
 ## Token counting
 
@@ -8,7 +8,7 @@ Use BPE tokenization with `gpt-tokenizer` and `o200k_base` instead of a characte
 
 ## Overlay design
 
-Use one `BudgetOverlay` TUI with drill-downs rather than separate commands for every feature. This keeps the top-level command simple while exposing deeper views for AGENTS files, skills, trace buckets, and tool definitions.
+Use one `BudgetOverlay` TUI with drill-downs rather than separate commands for every feature. This keeps the top-level command simple while exposing deeper views for AGENTS files, skills, and tool definitions.
 
 ## Skill management
 
@@ -32,7 +32,7 @@ Temp files are not explicitly deleted after editor launch because asynchronous e
 
 ## Base prompt tracing
 
-Use deterministic one-pass introspection rather than subprocess diffing. Attribution normalizes lines with whitespace collapsing and exact matching. Unmatched lines are labeled `Unattributed`.
+Removed in December 2026. The `t` view matched lines under `Available tools:` and `Guidelines:`, titles that pi 1.12 no longer writes, so it found nothing, and running it loaded every extension a second time.
 
 ## Tool definitions count
 

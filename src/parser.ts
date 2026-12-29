@@ -199,15 +199,20 @@ function parseSkillEntries(xmlBlock: string): ParsedSkillEntry[] {
   return entries;
 }
 
+function sumRows(
+  rows: { chars: number; tokens: number }[],
+  key: "chars" | "tokens"
+): number {
+  return rows.reduce((sum, row) => sum + row[key], 0);
+}
+
 function appendReconciliationChild(
   children: ChildRow[],
   parent: PromptSection,
   label: string
 ): ChildRow[] {
-  const childTokens = children.reduce((sum, child) => sum + child.tokens, 0);
-  const childChars = children.reduce((sum, child) => sum + child.chars, 0);
-  const overheadTokens = parent.tokens - childTokens;
-  const overheadChars = Math.max(0, parent.chars - childChars);
+  const overheadTokens = parent.tokens - sumRows(children, "tokens");
+  const overheadChars = Math.max(0, parent.chars - sumRows(children, "chars"));
 
   if (overheadTokens === 0 && overheadChars === 0) {
     return children;
@@ -245,6 +250,52 @@ function findSkillsSectionEnd(
   return prompt.length;
 }
 
+/** Measure `prompt[start, end)` as the Skills section, one child per entry. */
+function measureSkillsSection(
+  prompt: string,
+  start: number,
+  end: number
+): { section: PromptSection; skills: SkillEntry[] } {
+  const listStart = Math.max(
+    prompt.indexOf("<available_skills>", start),
+    start
+  );
+  const entries = parseSkillEntries(prompt.slice(listStart, end));
+  const section = measureSpan(
+    `Skills (${String(entries.length)})`,
+    prompt,
+    start,
+    end
+  );
+  const children = entries.map(
+    (entry): ChildRow =>
+      measureSpan(
+        entry.name,
+        prompt,
+        listStart + entry.start,
+        listStart + entry.end
+      )
+  );
+
+  return {
+    section: {
+      ...section,
+      children: appendReconciliationChild(
+        children,
+        section,
+        "Skills preamble / XML overhead"
+      ),
+    },
+    skills: entries.map(({ name, description, location, chars }, index) => ({
+      name,
+      description,
+      location,
+      chars,
+      tokens: children[index].tokens,
+    })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Main parser
 // ---------------------------------------------------------------------------
@@ -267,7 +318,6 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
     prompt.indexOf("\n\n<project_context>\n")
   );
   const skillsSectionIdx = findSkillsSectionStart(prompt);
-  const availableSkillsStart = prompt.indexOf("<available_skills>");
   const availableSkillsEnd = prompt.indexOf("</available_skills>");
   const dateLineIdx = findMetadataStart(prompt);
 
@@ -359,57 +409,13 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
       availableSkillsEnd,
       dateLineIdx
     );
-    const parsedSkillEntries: ParsedSkillEntry[] = [];
-    if (availableSkillsStart !== -1 && availableSkillsEnd !== -1) {
-      const xmlBlock = prompt.slice(
-        availableSkillsStart,
-        availableSkillsEnd + "</available_skills>".length
-      );
-      parsedSkillEntries.push(...parseSkillEntries(xmlBlock));
-      skills.push(
-        ...parsedSkillEntries.map((entry) => ({
-          name: entry.name,
-          description: entry.description,
-          location: entry.location,
-          chars: entry.chars,
-          tokens: entry.tokens,
-        }))
-      );
-    }
-
-    const skillsSection = measureSpan(
-      `Skills (${String(skills.length)})`,
+    const measured = measureSkillsSection(
       prompt,
       skillsSectionStart,
       skillsSectionEnd
     );
-    const children = parsedSkillEntries.map((entry): ChildRow => {
-      const child = measureSpan(
-        entry.name,
-        prompt,
-        availableSkillsStart + entry.start,
-        availableSkillsStart + entry.end
-      );
-      const promptSkill = skills.find((skill) => skill.name === entry.name);
-      if (promptSkill) {
-        promptSkill.tokens = child.tokens;
-      }
-      return {
-        label: child.label,
-        chars: child.chars,
-        tokens: child.tokens,
-        content: child.content,
-      };
-    });
-
-    sections.push({
-      ...skillsSection,
-      children: appendReconciliationChild(
-        children,
-        skillsSection,
-        "Skills preamble / XML overhead"
-      ),
-    });
+    skills.push(...measured.skills);
+    sections.push(measured.section);
   }
 
   // 4. Metadata footer
@@ -428,6 +434,72 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
   const totalTokens = estimateTokens(prompt);
 
   return { sections, totalChars, totalTokens, skills };
+}
+
+/**
+ * Break down a prompt whose host names its sections, as Pi Roam does: nothing
+ * to detect, and every section of the host's own is a child of the base prompt.
+ */
+export function parsePromptSections(
+  prompt: string,
+  named: Record<string, string>
+): ParsedPrompt {
+  const base: ChildRow[] = [];
+  const context: ChildRow[] = [];
+  let skills: ReturnType<typeof measureSkillsSection> | undefined;
+
+  for (const [name, text] of Object.entries(named)) {
+    const row = {
+      label: name,
+      chars: text.length,
+      tokens: estimateTokens(text),
+    };
+    if (name === "skills") {
+      skills = measureSkillsSection(text, 0, text.length);
+    } else if (name === "project_context") {
+      context.push({ ...row, label: "Context wrapper / overhead" });
+    } else if (text.startsWith("<project_instructions path=")) {
+      context.push(row);
+    } else {
+      base.push(row);
+    }
+  }
+
+  const others: PromptSection[] = [];
+  if (context.length > 0) {
+    others.push({
+      label: "Context files (AGENTS.md / CLAUDE.md)",
+      chars: sumRows(context, "chars"),
+      tokens: sumRows(context, "tokens"),
+      children: context,
+    });
+  }
+  if (skills) {
+    others.push(skills.section);
+  }
+
+  const totalTokens = estimateTokens(prompt);
+  const baseSection: PromptSection = {
+    label: "Base prompt",
+    chars: sumRows(base, "chars"),
+    tokens: totalTokens - sumRows(others, "tokens"),
+  };
+
+  return {
+    sections: [
+      {
+        ...baseSection,
+        children:
+          base.length > 0
+            ? appendReconciliationChild(base, baseSection, "Section separators")
+            : undefined,
+      },
+      ...others,
+    ],
+    totalChars: prompt.length,
+    totalTokens,
+    skills: skills?.skills ?? [],
+  };
 }
 
 // ---------------------------------------------------------------------------
